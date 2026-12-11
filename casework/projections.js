@@ -1,10 +1,15 @@
 import { stages } from "../intake/catalog.js";
 import { choose, number } from "../intake/guards.js";
 import { classifySignal } from "../intake/triage.js";
+import { fileMeta, reliance, sealPolicy, withdrawalSummary, withdrawalTraces } from "./sealing.js";
 
-function summary(record) {
+function summary(record, policy) {
   const fine = record.fine?.amount ?? null,
-    rescue = record.rescue?.amount ?? null;
+    rescue = record.rescue?.amount ?? null,
+    redaction = withdrawalSummary(record, policy),
+    publicSummary = redaction.sealed
+      ? withdrawalTraces(record, policy).at(-1)?.publicSummary ?? "该案卷部分材料已限制公开"
+      : record.summary;
   return {
     id: record.id,
     source: record.source,
@@ -12,12 +17,18 @@ function summary(record) {
     observed: record.observed,
     created: record.created,
     reporter: record.reporter,
-    summary: record.summary,
+    summary: publicSummary,
+    redacted: redaction.sealed,
     stage: record.stage,
     status: stages[record.stage],
-    concerns: classifySignal(record),
+    concerns: classifySignal({
+      ...record,
+      summary: publicSummary,
+      evidence: record.evidence.filter((file) => !policy.has(file.digest)),
+    }),
     evidenceCount: record.evidence.length,
     evidenceSeal: record.evidenceSeal,
+    redaction,
     assessment: record.assessment ? { ...record.assessment } : null,
     investigation: record.investigation ? { ...record.investigation } : null,
     fine: record.fine ? { ...record.fine, receipts: [...record.fine.receipts] } : null,
@@ -26,32 +37,35 @@ function summary(record) {
     review: record.review ? { ...record.review } : null,
   };
 }
-export function list(state) {
+export function list(state, policy = sealPolicy(state)) {
   return {
     revision: state.revision,
     minute: state.minute,
     cases: Object.values(state.cases)
-      .map(summary)
+      .map((record) => summary(record, policy))
       .sort((a, b) => b.created - a.created || b.id.localeCompare(a.id)),
   };
 }
-export function detail(state, id) {
+export function detail(state, id, policy = sealPolicy(state)) {
   const record = choose(state.cases, id, "案卷");
   return {
-    ...summary(record),
+    ...summary(record, policy),
     revision: state.revision,
-    evidence: record.evidence.map(({ body, ...meta }) => meta),
+    minute: state.minute,
+    evidence: record.evidence.map((file) => fileMeta(record, file, policy)),
+    reliance: reliance(record, policy),
     events: state.events.filter((row) => row.id === id),
   };
 }
 export function evidencePage(state, id, options) {
   const record = choose(state.cases, id, "案卷"),
+    policy = options.policy ?? sealPolicy(state),
     version = number(options.version ?? state.revision, 0, state.revision, "证据版本");
   const after = number(options.after ?? 0, 0, version, "证据起点"),
     size = number(options.size ?? 8, 1, 30, "页长");
   const available = new Set(state.events.filter((event) => event.id === id && event.sequence <= version).flatMap((event) => event.evidenceIds ?? []));
   const rows = record.evidence.filter((row) => available.has(row.id));
-  const items = rows.slice(after, after + size).map(({body, ...metadata}) => metadata);
+  const items = rows.slice(after, after + size).map((file) => fileMeta(record, file, policy));
   return {
     id,
     version,
@@ -60,9 +74,11 @@ export function evidencePage(state, id, options) {
     total: rows.length,
   };
 }
-export function attachmentBody(state, id, evidenceId) {
+export function attachmentBody(state, id, evidenceId, policy = sealPolicy(state)) {
   const record = choose(state.cases, id, "案卷"),
     file = record.evidence.find((row) => row.id === evidenceId);
+  if (file && policy.has(file.digest))
+    return { withdrawn: true, ...fileMeta(record, file, policy) };
   return file
     ? {
         id: file.id,

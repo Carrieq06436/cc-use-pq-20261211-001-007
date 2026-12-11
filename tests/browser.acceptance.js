@@ -20,8 +20,7 @@ async function api(page, path, options) {
     [path, options],
   );
 }
-async function workflow(browser, mode) {
-  const { server, url } = await start(mode),
+async function workflow(browser, mode) {  const { server, url } = await start(mode),
     clients = [];
   try {
     for (const mobile of [true, false, false]) clients.push(await session(browser, mobile));
@@ -151,6 +150,48 @@ async function workflow(browser, mode) {
       const download = await response;
       assert.ok(download.suggestedFilename().endsWith(".csv"));
     });
+    await fieldDesk.step("封存前普通案卷与旧摘要", async (page) => {
+      await page.goto(url + "/case?id=" + caseId);
+      await page.getByRole("heading", { name: caseId + " · 已闭环" }).waitFor();
+      await page.locator("dt", { hasText: "公开状态" }).waitFor();
+      await button(page, "按需查阅证据摘要").click();
+      await page.getByText("原始证据 · 第 9 版").waitFor();
+      assert.equal(await page.getByText("已限制公开 · S0001").count(), 0);
+      assert.equal(await page.getByText("本地合成证据，不含实地坐标").count(), 0);
+    }, true);
+    await county.step("提交限制公开申请", async (page) => {
+      await page.goto(url + "/case?id=" + caseId);
+      await page.getByRole("heading", { name: caseId + " · 已闭环" }).waitFor();
+      await button(page, "申请限制公开").click();
+      await page.getByLabel("拟限制公开的证据编号").selectOption("E0001");
+      await page.getByLabel("可继续公开摘要").fill("该案卷部分材料限制公开，调查事实仍可核对。");
+      await button(page, "提交封存申请").click();
+      await page.getByText("封存申请已提交").waitFor();
+    }, true);
+    await clients[2].step("监督岗位核准封存并查阅受保护原件", async (page) => {
+      await page.goto(url + "/oversight");
+      await button(page, "打开封存核准台").click();
+      await page.getByRole("heading", { name: "S0001 · 待核准" }).waitFor();
+      await page.getByLabel("核准结论").selectOption("approve");
+      await page.getByLabel("可继续公开摘要").fill("该案卷部分材料限制公开，调查事实仍可核对。");
+      await page.getByLabel("复核说明").fill("复核原件摘要与调查引用一致");
+      await page.getByLabel("核准说明").fill("同意限制公开正文并保留撤回留痕");
+      await button(page, "提交核准意见").click();
+      await page.getByText("已记录核准意见").waitFor();
+      await page.getByRole("heading", { name: "S0001 · 已核准" }).waitFor();
+      await button(page, "申请查阅受保护原件").click();
+      await page.getByText("本地合成证据，不含实地坐标").waitFor();
+      await page.getByText("封存理由：原描述附带与案情无关的资料").waitFor();
+    }, { navigation: true });
+    await fieldDesk.step("封存后普通案卷冷开只见撤回留痕", async (page) => {
+      await page.goto(url + "/case?id=" + caseId);
+      await page.getByRole("heading", { name: caseId + " · 已闭环" }).waitFor();
+      await page.getByRole("heading", { name: "限制公开说明" }).waitFor();
+      assert.equal(await page.getByText("本地合成证据，不含实地坐标").count(), 0);
+      await button(page, "按需查阅证据摘要").click();
+      await page.getByText("已限制公开 · S0001").waitFor();
+      assert.equal(await page.getByText("本地合成证据，不含实地坐标").count(), 0);
+    }, true);
     const summary = (await api(rescue.page, "dashboard")).data;
     assert.equal(summary.total, 1);
     assert.equal(summary.dual.administrative, 800);
@@ -165,6 +206,7 @@ async function workflow(browser, mode) {
       summary,
       profiles,
       case: await api(rescue.page, "case?id=" + caseId),
+      notice: await api(rescue.page, "public-case?id=" + caseId),
     };
   } finally {
     await Promise.all(clients.map((item) => item.close()));
@@ -202,6 +244,28 @@ try {
       step.api.rows.some((row) => row.path === "/api/evidence-body"),
     ),
   );
+  const coldOpen = split.profiles[0].steps.find((step) => step.title === "封存后普通案卷冷开只见撤回留痕");
+  assert.ok(coldOpen, "缺少封存后普通案卷读取步骤");
+  assert.ok(coldOpen.scripts.bytes < 14 * 1024, "普通案卷冷开脚本应低于 14 KiB");
+  assert.equal(
+    coldOpen.api.rows.some((row) => row.path === "/api/evidence-body"),
+    false,
+    "普通案卷读取不应请求受保护正文",
+  );
+  const protectedStep = split.profiles[2].steps.find(
+    (step) => step.title === "监督岗位核准封存并查阅受保护原件",
+  );
+  assert.ok(protectedStep, "缺少授权复核步骤");
+  assert.ok(
+    protectedStep.api.rows.some((row) => row.path === "/api/protected-evidence"),
+    "授权复核应请求受保护原件",
+  );
+  const before = split.profiles[0].steps.find((step) => step.title === "封存前普通案卷与旧摘要");
+  const after = coldOpen;
+  assert.ok(after.api.bytes > before.api.bytes, "封存后普通读取应比封存前多出撤回留痕数据");
+  assert.equal(split.notice.data.withdrawals.length, 1);
+  assert.equal(split.notice.data.withdrawals[0].sealId, "S0001");
+  assert.deepEqual(split.notice.data, single.notice.data);
   console.log(
     JSON.stringify(
       {
@@ -210,6 +274,15 @@ try {
         split: split.profiles,
         single: single.profiles,
         summary: split.summary,
+        notice: split.notice.data,
+        resourceDiffs: {
+          beforeSeal: { api: before.api.bytes, scripts: before.scripts.bytes },
+          afterSeal: { api: after.api.bytes, scripts: after.scripts.bytes },
+          protectedReview: {
+            api: protectedStep.api.bytes,
+            scripts: protectedStep.scripts.bytes,
+          },
+        },
       },
       null,
       2,

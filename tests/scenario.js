@@ -94,6 +94,36 @@ export function harness() {
   function close(id) {
     return step("close", { actor: "oversight", id, summary: "案卷完成核对" });
   }
+  function seal(id, evidenceIds, fields = {}) {
+    return step("sealRequest", {
+      actor: "county",
+      id,
+      evidenceIds,
+      reason: "原描述附带与案情无关的资料",
+      publicSummary: "该案卷部分材料限制公开，调查事实仍可核对。",
+      ...fields,
+    });
+  }
+  function approve(id, sealId, decision = "approve", fields = {}) {
+    return step("sealApprove", {
+      actor: "oversight",
+      id,
+      seal: sealId,
+      decision,
+      review: "复核原件摘要与调查引用一致",
+      reason: "同意限制公开正文并保留撤回留痕",
+      ...fields,
+    });
+  }
+  function grant(id, sealId, fields = {}) {
+    return step("sealAccess", {
+      actor: "oversight",
+      id,
+      seal: sealId,
+      purpose: "复核既有调查事实与原件摘要",
+      ...fields,
+    });
+  }
   return {
     state: () => state,
     step,
@@ -106,5 +136,8 @@ export function harness() {
     remedy,
     verify,
     close,
+    seal,
+    approve,
+    grant,
   };
 }

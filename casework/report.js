@@ -2,9 +2,15 @@ import { stages } from "../intake/catalog.js";
 import { assertThat, choose, number } from "../intake/guards.js";
 import { totals as financialTotals } from "./financial.js";
 import { classifySignal } from "../intake/triage.js";
+import { sealPolicy, withdrawalTraces } from "./sealing.js";
 
-export function dashboard(state) {
+export function dashboard(state, policy = sealPolicy(state)) {
   const all = Object.values(state.cases),
+    publicRecord = (row) => ({
+      ...row,
+      summary: withdrawalTraces(row, policy).at(-1)?.publicSummary ?? row.summary,
+      evidence: row.evidence.filter((file) => !policy.has(file.digest)),
+    }),
     byStage = Object.entries(stages).map(([id, name]) => ({
       id,
       name,
@@ -30,10 +36,10 @@ export function dashboard(state) {
         deadline: row.remedy.deadline,
         progress: row.remedy.progress.at(-1)?.percent ?? 0,
       })),
-    concerns: [...new Set(all.flatMap((row) => classifySignal(row).map((tag) => tag.id)))].map((id) => ({
+    concerns: [...new Set(all.flatMap((row) => classifySignal(publicRecord(row)).map((tag) => tag.id)))].map((id) => ({
       id,
-      label: all.flatMap((row) => classifySignal(row)).find((tag) => tag.id === id).label,
-      count: all.filter((row) => classifySignal(row).some((tag) => tag.id === id)).length,
+      label: all.flatMap((row) => classifySignal(publicRecord(row))).find((tag) => tag.id === id).label,
+      count: all.filter((row) => classifySignal(publicRecord(row)).some((tag) => tag.id === id)).length,
     })),
     points: [...new Set(all.map((row) => row.point))].map((point) => ({
       point,
@@ -42,8 +48,17 @@ export function dashboard(state) {
     })),
   };
 }
-export function published(state, id) {
-  return choose(state.published, id, "已发布批次");
+export function published(state, id, policy = sealPolicy(state)) {
+  const report = choose(state.published, id, "已发布批次");
+  return {
+    ...report,
+    withdrawals: (report.records ?? []).flatMap((row) => {
+      const record = state.cases[row.id];
+      return record
+        ? withdrawalTraces(record, policy).map((trace) => ({ caseId: row.id, ...trace }))
+        : [];
+    }),
+  };
 }
 export function freeze(state, raw) {
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
@@ -51,7 +66,8 @@ export function freeze(state, raw) {
   if (Object.hasOwn(state.published, name)) return state.published[name];
   const version = number(raw.version ?? state.revision, 0, state.revision, "冻结版次");
   assertThat(version === state.revision, "version", "批次冻结必须针对当前已读取版本", 409);
-  const at = state.events.filter((event) => event.sequence <= version).at(-1)?.minute ?? 0;
+  const at = state.events.filter((event) => event.sequence <= version).at(-1)?.minute ?? 0,
+    policy = sealPolicy(state);
   const records = Object.values(state.cases)
     .filter((row) => row.created <= at)
     .map((row) => ({
@@ -63,6 +79,11 @@ export function freeze(state, raw) {
       rescue: row.rescue ? { amount: row.rescue.amount, receipts: [...row.rescue.receipts] } : null,
       deadline: row.remedy?.deadline ?? null,
       verified: row.remedy?.verified?.passed ?? null,
+      withdrawal: withdrawalTraces(row, policy).map((trace) => ({
+        sealId: trace.sealId,
+        approvedAt: trace.approvedAt,
+        publicSummary: trace.publicSummary,
+      })),
     }));
   return (state.published[name] = { name, version, minute: at, records });
 }

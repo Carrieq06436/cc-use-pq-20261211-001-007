@@ -20,6 +20,9 @@ test("Rollup 构建清单中的首次依赖确实不含其它岗位与重型明�
     "portal/chart.js",
     "portal/case-detail.js",
     "portal/history.js",
+    "portal/seals.js",
+    "portal/seal-request.js",
+    "portal/public-notice.js",
   ]) {
     assert.equal(modules.includes(name), false);
     assert.ok(built.split.chunks.some((row) => row.modules.includes(name)));
@@ -27,6 +30,10 @@ test("Rollup 构建清单中的首次依赖确实不含其它岗位与重型明�
   }
   assert.equal(built.single.chunks.length, 1);
   assert.ok(built.split.initial.bytes < built.single.initial.bytes * 0.72);
+  const coldBytes = built.split.chunks
+    .filter((row) => row.modules.includes("portal/entry.js") || row.modules.includes("portal/case-detail.js"))
+    .reduce((sum, row) => sum + row.bytes, 0);
+  assert.ok(coldBytes < 14 * 1024, "普通案卷冷开到翻阅旧摘要的脚本正文应低于 14 KiB");
   for (const mode of [built.split, built.single]) {
     const path = join(dir, mode.mode);
     assert.ok(

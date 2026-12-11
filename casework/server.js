@@ -10,6 +10,7 @@ import { dashboard, exportDashboard, published, trend } from "./report.js";
 import { integrity, stageMovement } from "./integrity.js";
 import { search } from "./search.js";
 import { reconcile } from "./reconciliation.js";
+import { originalView, publicSeals, releasedSeals, sealDesk, sealDetail, sealPolicy } from "./sealing.js";
 
 function send(res, value, status = 200, type = "application/json", headers = {}) {
   res.writeHead(status, {
@@ -58,6 +59,8 @@ export function createApp(webRoot, dbPath = ":memory:") {
         latest = store.current();
       const requested = p.has("version") ? number(integerParam(p, "version"), 0, latest.revision, "查询版本") : undefined;
       const state = requested === undefined ? latest : store.at(requested);
+      // 封存核准后，任何历史版次的普通读取同样只返回撤回留痕，防止借旧版次绕过。
+      const policy = sealPolicy(latest);
       if (path === "/api/action" && req.method === "POST") {
         const result = store.accept(req.headers["x-operation-id"], await body(req));
         return send(res, result.receipt, result.replay ? 200 : 201);
@@ -72,7 +75,7 @@ export function createApp(webRoot, dbPath = ":memory:") {
           })),
           revision: state.revision,
         });
-      if (path === "/api/cases") return send(res, list(state));
+      if (path === "/api/cases") return send(res, list(state, policy));
       if (path === "/api/search")
         return send(
           res,
@@ -95,7 +98,14 @@ export function createApp(webRoot, dbPath = ":memory:") {
           stages: stageMovement(state),
         });
       if (path === "/api/events") return send(res, { revision: state.revision, events: state.events });
-      if (path === "/api/case") return send(res, detail(state, p.get("id")));
+      if (path === "/api/case") return send(res, detail(state, p.get("id"), policy));
+      if (path === "/api/seals")
+        return send(res, sealDesk(state, { status: p.get("status") || undefined, case: p.get("case") || undefined }));
+      if (path === "/api/seal") return send(res, sealDetail(state, p.get("id")));
+      if (path === "/api/seal-copies") return send(res, { revision: state.revision, seals: releasedSeals(state, policy) });
+      if (path === "/api/public-case") return send(res, publicSeals(state, p.get("id")));
+      if (path === "/api/protected-evidence")
+        return send(res, originalView(state, p.get("id"), p.get("seal"), p.get("evidence") || null, p.get("grant")));
       if (path === "/api/evidence")
         return send(
           res,
@@ -103,18 +113,21 @@ export function createApp(webRoot, dbPath = ":memory:") {
             version: integerParam(p, "version"),
             after: integerParam(p, "after"),
             size: integerParam(p, "size"),
+            policy,
           }),
         );
       if (path === "/api/evidence-body") {
-        const value = attachmentBody(state, p.get("id"), p.get("evidence"));
+        const value = attachmentBody(state, p.get("id"), p.get("evidence"), policy);
         assertThat(value, "evidence", "没有此证据", 404);
         return send(res, value);
       }
-      if (path === "/api/dashboard") return send(res, dashboard(state));
+      if (path === "/api/dashboard") return send(res, dashboard(state, policy));
       if (path === "/api/trend") return send(res, trend(state, { version: integerParam(p, "version") }));
-      if (path === "/api/freeze") return send(res, published(state, p.get("name")));
+      if (path === "/api/freeze") return send(res, published(state, p.get("name"), policy));
+      if (path === "/api/published")
+        return send(res, { revision: state.revision, names: Object.keys(state.published) });
       if (path === "/api/dashboard.csv")
-        return send(res, exportDashboard(dashboard(state)), 200, "text/csv", {
+        return send(res, exportDashboard(dashboard(state, policy)), 200, "text/csv", {
           "Content-Disposition": 'attachment; filename="mountain-cases.csv"',
         });
       if (safePath(path))

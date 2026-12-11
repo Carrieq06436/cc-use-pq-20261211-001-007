@@ -1,13 +1,13 @@
 export const departments = {
-  ranger: { name: "山域巡护", can: ["observe", "evidence"] },
+  ranger: { name: "山域巡护", can: ["observe", "evidence", "seal-request"] },
   county: {
     name: "属地执法",
-    can: ["assess", "evidence", "fine", "remedy", "collect-fine"],
+    can: ["assess", "evidence", "fine", "remedy", "collect-fine", "seal-request"],
   },
   rescue: { name: "救援核算", can: ["cost", "collect-rescue"] },
   oversight: {
     name: "公益监督",
-    can: ["recommend", "verify", "close", "publish"],
+    can: ["recommend", "verify", "close", "publish", "seal-approve", "seal-access"],
   },
 };
 export const stages = {
@@ -32,6 +32,9 @@ export const actions = {
   collectFine: "登记处罚到账",
   collectRescue: "登记救援到账",
   publish: "冻结批次",
+  sealRequest: "申请限制公开",
+  sealApprove: "核准封存",
+  sealAccess: "复核查阅原件",
 };
 export const outcomes = ["substantiated", "unsubstantiated", "inconclusive"];
 export const samplePoints = [

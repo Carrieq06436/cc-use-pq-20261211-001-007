@@ -41,6 +41,7 @@ function observation(state, raw) {
     rescue: null,
     remedy: null,
     review: null,
+    seals: [],
   };
   record.evidenceSeal = seal(record);
   state.cases[id] = record;
@@ -201,6 +202,116 @@ function publish(state, raw) {
   const report = freeze(state, raw);
   return { id: null, stage: "published", published: report };
 }
+function sealRequest(state, raw) {
+  const item = actor(state, raw, "seal-request"),
+    record = getCase(state, raw.id);
+  assertThat(record.assessment, "seal", "调查结论形成前的材料不能申请封存", 409);
+  assertThat(Array.isArray(raw.evidenceIds) && raw.evidenceIds.length > 0, "evidence", "须选择拟限制公开的证据");
+  const available = new Set(record.evidence.map((file) => file.id));
+  for (const id of raw.evidenceIds) assertThat(available.has(id), "evidence", "申请证据不属于当前案卷");
+  assertThat(
+    raw.evidenceIds.every((id) => record.assessment.evidenceIds.includes(id)),
+    "evidence",
+    "封存申请只针对调查已引用的证据",
+  );
+  assertThat(
+    (record.seals ?? []).every((row) => row.status === "rejected" || !row.evidenceIds.some((id) => raw.evidenceIds.includes(id))),
+    "seal",
+    "所选证据已有待核或已核准的封存申请",
+    409,
+  );
+  const seal = {
+    id: "S" + String(state.nextSeal++).padStart(4, "0"),
+    caseId: record.id,
+    status: "pending",
+    reason: text(raw.reason, "限制公开理由"),
+    requestedBy: item.name,
+    requestedAt: raw.minute,
+    evidenceIds: [...new Set(raw.evidenceIds)],
+    publicSummary: text(raw.publicSummary, "可公开摘要"),
+    scope: [],
+    decision: null,
+    decidedBy: null,
+    decidedAt: null,
+    approvedAt: null,
+    approvedBy: null,
+    decisions: [
+      { status: "pending", by: item.name, minute: raw.minute, note: text(raw.reason, "限制公开理由") },
+    ],
+    accesses: [],
+  };
+  record.seals.push(seal);
+  return record;
+}
+function sealApprove(state, raw) {
+  const item = actor(state, raw, "seal-approve"),
+    record = getCase(state, raw.id),
+    seal = (record.seals ?? []).find((row) => row.id === raw.seal);
+  assertThat(seal, "seal", "找不到封存申请", 404);
+  assertThat(seal.status === "pending", "seal", "该封存申请已处理", 409);
+  const approved = raw.decision === "approve";
+  assertThat(approved || raw.decision === "reject", "decision", "需要明确的核准意见");
+  const reason = text(raw.reason, "核准说明");
+  if (approved) {
+    const review = raw.review ? text(raw.review, "复核说明") : null;
+    seal.status = "approved";
+    seal.approvedAt = raw.minute;
+    seal.approvedBy = item.name;
+    seal.publicSummary = raw.publicSummary ? text(raw.publicSummary, "可公开摘要") : seal.publicSummary;
+    seal.scope = seal.evidenceIds.map((evidenceId) => {
+      const file = record.evidence.find((row) => row.id === evidenceId);
+      return {
+        evidenceId,
+        name: file.name,
+        digest: file.digest,
+        reviewedBy: review,
+        reviewMinute: review ? raw.minute : null,
+      };
+    });
+  } else {
+    seal.status = "rejected";
+    seal.decidedBy = item.name;
+    seal.decidedAt = raw.minute;
+  }
+  seal.decision = { status: seal.status, by: item.name, minute: raw.minute, note: reason };
+  seal.decisions.push(seal.decision);
+  return record;
+}
+function sealAccess(state, raw) {
+  const item = actor(state, raw, "seal-access"),
+    record = getCase(state, raw.id),
+    found = Object.values(state.cases)
+      .flatMap((row) => (row.seals ?? []).map((seal) => ({ seal, owner: row })))
+      .find((entry) => entry.seal.id === raw.seal);
+  assertThat(found, "seal", "找不到封存申请", 404);
+  const seal = found.seal;
+  assertThat(seal.status === "approved", "seal", "封存尚未核准，不能查阅受保护原件", 409);
+  const covered = new Set(record.evidence.filter((file) => seal.scope.some((row) => row.digest === file.digest)).map((file) => file.id));
+  const evidenceIds = Array.isArray(raw.evidenceIds) && raw.evidenceIds.length ? [...new Set(raw.evidenceIds)] : [...covered];
+  assertThat(evidenceIds.length > 0, "scope", "本案卷没有落入该封存核准范围的材料", 403);
+  for (const id of evidenceIds) assertThat(covered.has(id), "scope", "请求超出核准范围", 403);
+  const token = "G" + String(state.nextGrant++).padStart(6, "0") + "-" + state.revision.toString(36);
+  state.grants[token] = {
+    actor: item.name,
+    department: item.name,
+    caseId: record.id,
+    sealId: seal.id,
+    evidenceIds,
+    minute: raw.minute,
+    purpose: text(raw.purpose, "复核用途"),
+    expiresAt: raw.minute + 30,
+  };
+  seal.accesses.push({
+    actor: item.name,
+    minute: raw.minute,
+    purpose: state.grants[token].purpose,
+    caseId: record.id,
+    origin: found.owner.id,
+    evidenceIds: [...evidenceIds],
+    token,
+  });
+  return { id: record.id, stage: record.stage, grant: token };
+}
 function tick(state, raw) {
   actor(state, raw, "publish");
   return { id: null, stage: "clock" };
@@ -220,6 +331,9 @@ const handlers = {
   tick,
   collectFine,
   collectRescue,
+  sealRequest,
+  sealApprove,
+  sealAccess,
 };
 export function apply(before, raw) {
   assertThat(raw.revision === before.revision, "stale", "案卷状态已更新，请刷新", 409, { revision: before.revision });
@@ -228,6 +342,9 @@ export function apply(before, raw) {
     fn = choose(handlers, raw.action, "办理动作"),
     record = fn(state, raw);
   state.minute = raw.minute;
+  const sealId = raw.action === "sealRequest" ? record.seals.at(-1)?.id
+    : raw.action === "sealApprove" || raw.action === "sealAccess" ? (raw.seal ?? null)
+    : null;
   const sequence = ++state.revision;
   state.events.push({
     sequence,
@@ -240,6 +357,7 @@ export function apply(before, raw) {
     evidenceIds: record.evidence?.map((file) => file.id) ?? [],
     published: record.published?.name ?? null,
     receipt: record.receipt ?? null,
+    sealId,
   });
   return {
     state,
@@ -248,6 +366,7 @@ export function apply(before, raw) {
       id: record.id,
       stage: record.stage,
       minute: raw.minute,
+      grant: record.grant ?? null,
     },
   };
 }

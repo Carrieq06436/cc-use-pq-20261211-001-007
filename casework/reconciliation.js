@@ -1,11 +1,28 @@
 import { departments, stages } from "../intake/catalog.js";
 import { integrity } from "./integrity.js";
 import { totals } from "./financial.js";
+import { sealPolicy, sealCopies } from "./sealing.js";
 
 function casesByStage(state) {
   const counts = Object.fromEntries(Object.keys(stages).map((stage) => [stage, 0]));
   for (const record of Object.values(state.cases)) counts[record.stage] = (counts[record.stage] ?? 0) + 1;
   return counts;
+}
+function sealScope(state) {
+  const rows = [];
+  for (const record of Object.values(state.cases))
+    for (const seal of record.seals ?? []) {
+      if (seal.status !== "approved") continue;
+      rows.push({
+        sealId: seal.id,
+        caseId: record.id,
+        publicSummary: seal.publicSummary,
+        approvedAt: seal.approvedAt,
+        copies: sealCopies(state, seal).map((row) => ({ ...row })),
+        outsideScope: sealCopies(state, seal).filter((row) => !row.withinScope).length,
+      });
+    }
+  return rows;
 }
 function accountability(state) {
   const rows = [];
@@ -61,6 +78,7 @@ export function reconcile(state) {
     consistent: mismatches.length === 0,
     mismatches,
     stages: stagesCount,
+    seals: sealScope(state),
     accountability: accountability(state),
     workload: workload(state),
     financial: { ...money },

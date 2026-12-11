@@ -41,8 +41,16 @@ export async function openSearch(root, signal) {
         items.length
           ? table(
               "筛选结果",
-              ["案号", "风险点", "来源", "发现时点", "阶段", "链接"],
-              items.map((row) => [row.id, row.point, row.source, minute(row.observed), row.status, link("查看案卷", "/case?id=" + row.id)]),
+              ["案号", "风险点", "来源", "发现时点", "阶段", "公开状态", "链接"],
+              items.map((row) => [
+                row.id,
+                row.point,
+                row.source,
+                minute(row.observed),
+                row.status,
+                row.redacted ? "限制公开 · " + row.redaction.count + " 项撤回留痕" : "可公开",
+                link("查看案卷", "/case?id=" + row.id),
+              ]),
             )
           : status("没有匹配的案卷。"),
       );

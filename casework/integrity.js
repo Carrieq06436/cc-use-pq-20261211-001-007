@@ -11,6 +11,16 @@ function recordCheck(record) {
   if (record.stage === "remedy" && (!record.fine || !record.rescue || !record.remedy)) issues.push("整改阶段缺少双责任或整改要求");
   if (record.stage === "closed" && !record.review) issues.push("闭环案卷缺少监督复核结论");
   if (record.assessment?.outcome === "substantiated" && (!record.fine || !record.rescue)) issues.push("属实案卷缺少双项责任核定");
+  for (const seal of record.seals ?? []) {
+    if (seal.status === "approved") {
+      const current = new Map(record.evidence.map((file) => [file.id, file.digest]));
+      if (!seal.scope?.length) issues.push("已核准封存缺少核准范围");
+      for (const item of seal.scope ?? [])
+        if (current.get(item.evidenceId) !== item.digest) issues.push("封存核准范围与原件摘要不一致");
+      if (!seal.decisions.some((row) => row.status === "approved")) issues.push("封存缺少核准留痕");
+    }
+    if (seal.status === "pending" && seal.scope?.length) issues.push("待核封存不应有核准范围");
+  }
   return { id: record.id, ok: issues.length === 0, issues };
 }
 export function integrity(state) {

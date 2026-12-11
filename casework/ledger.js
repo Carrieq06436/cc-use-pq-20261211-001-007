@@ -1,5 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
-import { fresh } from "./state.js";
+import { fresh, hydrate } from "./state.js";
 import { apply } from "./workflow.js";
 import { hash } from "../intake/evidence.js";
 import { assertThat, operation } from "../intake/guards.js";
@@ -24,11 +24,11 @@ export function openLedger(path) {
     append = db.prepare("INSERT INTO snapshots VALUES(?,?)"),
     find = db.prepare("SELECT signature,result FROM receipts WHERE key=?"),
     save = db.prepare("INSERT INTO receipts VALUES(?,?,?)");
-  const current = () => JSON.parse(latestRow.get().body);
+  const current = () => hydrate(JSON.parse(latestRow.get().body));
   const at = (sequence) => {
     const row = versionRow.get(sequence);
     assertThat(row, "version", "未保存该案卷版本", 404);
-    return JSON.parse(row.body);
+    return hydrate(JSON.parse(row.body));
   };
   return {
     current,

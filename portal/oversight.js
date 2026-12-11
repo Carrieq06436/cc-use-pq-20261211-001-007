@@ -138,6 +138,20 @@ export async function show(root, signal) {
       ),
     );
   }
-  root.replaceChildren(el("h1", {}, "公益监督"), feedback, content);
+  const sealArea = el("div"),
+    seals = button("打开封存核准台");
+  seals.addEventListener("click", async () => {
+    seals.disabled = true;
+    try {
+      const { renderSeals } = await import("./seals.js");
+      await renderSeals(sealArea, signal);
+      seals.hidden = true;
+    } catch (error) {
+      if (!signal.aborted) sealArea.replaceChildren(status(error.message, true));
+    } finally {
+      seals.disabled = false;
+    }
+  });
+  root.replaceChildren(el("h1", {}, "公益监督"), feedback, panel(seals, sealArea), content);
   await reload();
 }

@@ -54,8 +54,10 @@ export async function show(root, signal) {
       trend.disabled = false;
     }
   });
-  const open = button("展开批次原据");
-  const archive = el("div");
+  const open = button("展开批次原据"),
+    archive = el("div"),
+    notice = button("查看已发布批次撤回留痕"),
+    noticeArea = el("div");
   open.addEventListener("click", async () => {
     open.disabled = true;
     try {
@@ -66,6 +68,18 @@ export async function show(root, signal) {
       if (!signal.aborted) archive.replaceChildren(status(error.message, true));
     } finally {
       open.disabled = false;
+    }
+  });
+  notice.addEventListener("click", async () => {
+    notice.disabled = true;
+    try {
+      const { showPublishedNotice } = await import("./public-notice.js");
+      await showPublishedNotice(noticeArea, signal);
+      notice.hidden = true;
+    } catch (error) {
+      if (!signal.aborted) noticeArea.replaceChildren(status(error.message, true));
+    } finally {
+      notice.disabled = false;
     }
   });
   const searchButton = button("按条件筛选案卷"),
@@ -104,6 +118,7 @@ export async function show(root, signal) {
     panel(searchButton, searchArea),
     panel(trend, chart),
     panel(open, archive),
+    panel(notice, noticeArea),
     el("div", { class: "row" }, link("巡护线索", "/field"), link("属地执法", "/county"), link("救援核算", "/rescue"), link("公益监督", "/oversight")),
     link("下载当班 CSV", "/api/dashboard.csv?" + query({ version: data.revision })),
   );
